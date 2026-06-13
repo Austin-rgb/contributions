@@ -51,6 +51,19 @@ pub trait SubmissionRepository: Send + Sync {
         member: Uuid,
     ) -> Result<Vec<Submission>, SubmissionRepositoryError>;
 
+    /// Returns submissions for a contribution, only if `member` belongs to its community.
+    async fn list_by_contribution_scoped(
+        &self,
+        contribution: Uuid,
+        member: Uuid,
+    ) -> Result<Vec<Submission>, SubmissionRepositoryError>;
+
+    /// Returns submissions scoped to communities `member` belongs to.
+    async fn list_scoped_by_member(
+        &self,
+        member: Uuid,
+    ) -> Result<Vec<Submission>, SubmissionRepositoryError>;
+
     async fn delete(&self, id: Uuid) -> Result<(), SubmissionRepositoryError>;
 }
 
@@ -184,6 +197,59 @@ impl SubmissionRepository for SqliteSubmissionRepository {
                 FROM submissions
                 WHERE member = ?1
                 ORDER BY created DESC
+                "#,
+            member,
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn list_by_contribution_scoped(
+        &self,
+        contribution: Uuid,
+        member: Uuid,
+    ) -> Result<Vec<Submission>, SubmissionRepositoryError> {
+        Ok(sqlx::query_as!(
+            Submission,
+            r#"
+                SELECT
+                    s.id as "id: Uuid",
+                    s.amount,
+                    s.member as "member: Uuid",
+                    s.contribution as "contribution: Uuid",
+                    s.created as "created: DateTime<Utc>"
+                FROM submissions s
+                INNER JOIN contributions c ON c.id = s.contribution
+                INNER JOIN memberships m ON m.community = c.community
+                WHERE s.contribution = ?1
+                  AND m.member = ?2
+                ORDER BY s.created DESC
+                "#,
+            contribution,
+            member,
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn list_scoped_by_member(
+        &self,
+        member: Uuid,
+    ) -> Result<Vec<Submission>, SubmissionRepositoryError> {
+        Ok(sqlx::query_as!(
+            Submission,
+            r#"
+                SELECT
+                    s.id as "id: Uuid",
+                    s.amount,
+                    s.member as "member: Uuid",
+                    s.contribution as "contribution: Uuid",
+                    s.created as "created: DateTime<Utc>"
+                FROM submissions s
+                INNER JOIN contributions c ON c.id = s.contribution
+                INNER JOIN memberships m ON m.community = c.community
+                WHERE m.member = ?1
+                ORDER BY s.created DESC
                 "#,
             member,
         )

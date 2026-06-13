@@ -47,6 +47,12 @@ pub trait ContributionRepository: Send + Sync {
         community: Uuid,
     ) -> Result<Vec<Contribution>, ContributionRepositoryError>;
 
+    /// Returns contributions scoped to communities `member` belongs to.
+    async fn list_by_member(
+        &self,
+        member: Uuid,
+    ) -> Result<Vec<Contribution>, ContributionRepositoryError>;
+
     async fn update(
         &self,
         id: Uuid,
@@ -154,6 +160,29 @@ impl ContributionRepository for SqliteContributionRepository {
                 ORDER BY created DESC
                 "#,
             community,
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn list_by_member(
+        &self,
+        member: Uuid,
+    ) -> Result<Vec<Contribution>, ContributionRepositoryError> {
+        Ok(sqlx::query_as!(
+            Contribution,
+            r#"
+                SELECT
+                    c.id as "id: Uuid",
+                    c.community as "community: Uuid",
+                    c.title,
+                    c.created as "created: DateTime<Utc>"
+                FROM contributions c
+                INNER JOIN memberships m ON m.community = c.community
+                WHERE m.member = ?1
+                ORDER BY c.created DESC
+                "#,
+            member,
         )
         .fetch_all(&self.pool)
         .await?)

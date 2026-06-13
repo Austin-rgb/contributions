@@ -37,6 +37,12 @@ pub trait CommunityRepository: Send + Sync {
 
     async fn list(&self) -> Result<Vec<Community>, CommunityRepositoryError>;
 
+    /// Returns only the communities that `member` belongs to.
+    async fn list_by_member(
+        &self,
+        member: Uuid,
+    ) -> Result<Vec<Community>, CommunityRepositoryError>;
+
     async fn update(
         &self,
         id: Uuid,
@@ -119,6 +125,28 @@ impl CommunityRepository for SqliteCommunityRepository {
                 FROM communities
                 ORDER BY created DESC
                 "#
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn list_by_member(
+        &self,
+        member: Uuid,
+    ) -> Result<Vec<Community>, CommunityRepositoryError> {
+        Ok(sqlx::query_as!(
+            Community,
+            r#"
+                SELECT
+                    c.id as "id: Uuid",
+                    c.name,
+                    c.created as "created: DateTime<Utc>"
+                FROM communities c
+                INNER JOIN memberships m ON m.community = c.id
+                WHERE m.member = ?1
+                ORDER BY c.created DESC
+                "#,
+            member,
         )
         .fetch_all(&self.pool)
         .await?)

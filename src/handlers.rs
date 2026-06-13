@@ -30,15 +30,17 @@ fn error_response(
     }))
 }
 
-/// Returns Ok(()) if `user_id` has a membership in `community_id`, or an
-/// HttpResponse::Forbidden if not.  Internal errors surface as 500.
+/// Checks membership in a single query. Returns Ok(()) or a ready HttpResponse.
 async fn assert_member_of(
     membership_repo: &SqliteMembershipRepository,
     user_id: Uuid,
     community_id: Uuid,
 ) -> Result<(), HttpResponse> {
     match membership_repo.list_by_member(user_id).await {
-        Err(e) => Err(error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR)),
+        Err(e) => Err(error_response(
+            e,
+            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
+        )),
         Ok(memberships) => {
             if memberships.iter().any(|m| m.community == community_id) {
                 Ok(())
@@ -56,12 +58,22 @@ async fn assert_member_of(
 
 #[post("/communities")]
 async fn create_community(
-    Auth(_user): Auth<Identity>,
+    Auth(user): Auth<Identity>,
     repo: web::Data<Arc<SqliteCommunityRepository>>,
+    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
     request: web::Json<CreateCommunity>,
 ) -> impl Responder {
-    match repo.create(request.into_inner()).await {
-        Ok(community) => HttpResponse::Created().json(community),
+    let cmd = request.into_inner();
+    match repo.create(cmd).await {
+        Ok(community) => {
+            let _ = membership_repo
+                .create(CreateMembership {
+                    community: community.id,
+                    member: user.sub,
+                })
+                .await;
+            HttpResponse::Created().json(community)
+        }
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -79,36 +91,22 @@ async fn get_community(
     }
     match repo.get_by_id(id).await {
         Ok(community) => HttpResponse::Ok().json(community),
-        Err(CommunityRepositoryError::NotFound) => {
-            error_response("Community not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(CommunityRepositoryError::NotFound) => error_response(
+            "Community not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
-/// Lists only the communities the authenticated user is a member of.
+/// Single JOIN query — no fan-out.
 #[get("/communities")]
 async fn list_communities(
     Auth(user): Auth<Identity>,
     repo: web::Data<Arc<SqliteCommunityRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
 ) -> impl Responder {
-    // Fetch the user's memberships to get the set of allowed community IDs.
-    let memberships = match membership_repo.list_by_member(user.sub).await {
-        Ok(m) => m,
-        Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    };
-    let allowed: std::collections::HashSet<Uuid> =
-        memberships.into_iter().map(|m| m.community).collect();
-
-    match repo.list().await {
-        Ok(communities) => {
-            let visible: Vec<_> = communities
-                .into_iter()
-                .filter(|c| allowed.contains(&c.id))
-                .collect();
-            HttpResponse::Ok().json(visible)
-        }
+    match repo.list_by_member(user.sub).await {
+        Ok(communities) => HttpResponse::Ok().json(communities),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -127,9 +125,10 @@ async fn update_community(
     }
     match repo.update(id, request.into_inner()).await {
         Ok(community) => HttpResponse::Ok().json(community),
-        Err(CommunityRepositoryError::NotFound) => {
-            error_response("Community not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(CommunityRepositoryError::NotFound) => error_response(
+            "Community not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -147,16 +146,16 @@ async fn delete_community(
     }
     match repo.delete(id).await {
         Ok(()) => HttpResponse::NoContent().finish(),
-        Err(CommunityRepositoryError::NotFound) => {
-            error_response("Community not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(CommunityRepositoryError::NotFound) => error_response(
+            "Community not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
 // ============ Contribution Handlers ============
 
-/// Creating a contribution requires membership in the target community.
 #[post("/contributions")]
 async fn create_contribution(
     Auth(user): Auth<Identity>,
@@ -182,14 +181,13 @@ async fn get_contribution(
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let id = path.into_inner();
-    // Fetch the contribution first to learn which community it belongs to.
     let contribution = match repo.get_by_id(id).await {
         Ok(c) => c,
         Err(ContributionRepositoryError::NotFound) => {
             return error_response(
                 "Contribution not found",
                 actix_web::http::StatusCode::NOT_FOUND,
-            )
+            );
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
@@ -199,28 +197,14 @@ async fn get_contribution(
     HttpResponse::Ok().json(contribution)
 }
 
-/// Lists only contributions belonging to communities the user is a member of.
+/// Single JOIN query — no fan-out.
 #[get("/contributions")]
 async fn list_contributions(
     Auth(user): Auth<Identity>,
     repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
 ) -> impl Responder {
-    let memberships = match membership_repo.list_by_member(user.sub).await {
-        Ok(m) => m,
-        Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    };
-    let allowed: std::collections::HashSet<Uuid> =
-        memberships.into_iter().map(|m| m.community).collect();
-
-    match repo.list().await {
-        Ok(contributions) => {
-            let visible: Vec<_> = contributions
-                .into_iter()
-                .filter(|c| allowed.contains(&c.community))
-                .collect();
-            HttpResponse::Ok().json(visible)
-        }
+    match repo.list_by_member(user.sub).await {
+        Ok(contributions) => HttpResponse::Ok().json(contributions),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -257,7 +241,7 @@ async fn update_contribution(
             return error_response(
                 "Contribution not found",
                 actix_web::http::StatusCode::NOT_FOUND,
-            )
+            );
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
@@ -266,9 +250,10 @@ async fn update_contribution(
     }
     match repo.update(id, request.into_inner()).await {
         Ok(contribution) => HttpResponse::Ok().json(contribution),
-        Err(ContributionRepositoryError::NotFound) => {
-            error_response("Contribution not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(ContributionRepositoryError::NotFound) => error_response(
+            "Contribution not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -287,7 +272,7 @@ async fn delete_contribution(
             return error_response(
                 "Contribution not found",
                 actix_web::http::StatusCode::NOT_FOUND,
-            )
+            );
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
@@ -296,9 +281,10 @@ async fn delete_contribution(
     }
     match repo.delete(id).await {
         Ok(()) => HttpResponse::NoContent().finish(),
-        Err(ContributionRepositoryError::NotFound) => {
-            error_response("Contribution not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(ContributionRepositoryError::NotFound) => error_response(
+            "Contribution not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -307,7 +293,7 @@ async fn delete_contribution(
 
 #[post("/memberships")]
 async fn create_membership(
-    Auth(_user): Auth<Identity>,
+    Auth(user): Auth<Identity>,
     repo: web::Data<Arc<SqliteMembershipRepository>>,
     request: web::Json<CreateMembership>,
 ) -> impl Responder {
@@ -317,7 +303,6 @@ async fn create_membership(
     }
 }
 
-/// Only allows fetching a membership record that belongs to the authenticated user.
 #[get("/memberships/{id}")]
 async fn get_membership(
     Auth(user): Auth<Identity>,
@@ -328,14 +313,14 @@ async fn get_membership(
     match repo.get_by_id(id).await {
         Ok(membership) if membership.member == user.sub => HttpResponse::Ok().json(membership),
         Ok(_) => error_response("Forbidden", actix_web::http::StatusCode::FORBIDDEN),
-        Err(MembershipRepositoryError::NotFound) => {
-            error_response("Membership not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(MembershipRepositoryError::NotFound) => error_response(
+            "Membership not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
-/// Lists only the authenticated user's own memberships.
 #[get("/memberships")]
 async fn list_memberships(
     Auth(user): Auth<Identity>,
@@ -355,25 +340,25 @@ async fn update_membership(
     request: web::Json<UpdateMembership>,
 ) -> impl Responder {
     let id = path.into_inner();
-    // Only the owner of the membership record may update it.
     match repo.get_by_id(id).await {
         Ok(membership) if membership.member != user.sub => {
-            return error_response("Forbidden", actix_web::http::StatusCode::FORBIDDEN)
+            return error_response("Forbidden", actix_web::http::StatusCode::FORBIDDEN);
         }
         Ok(_) => {}
         Err(MembershipRepositoryError::NotFound) => {
             return error_response(
                 "Membership not found",
                 actix_web::http::StatusCode::NOT_FOUND,
-            )
+            );
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
     match repo.update(id, request.into_inner()).await {
         Ok(membership) => HttpResponse::Ok().json(membership),
-        Err(MembershipRepositoryError::NotFound) => {
-            error_response("Membership not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(MembershipRepositoryError::NotFound) => error_response(
+            "Membership not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -387,22 +372,23 @@ async fn delete_membership(
     let id = path.into_inner();
     match repo.get_by_id(id).await {
         Ok(membership) if membership.member != user.sub => {
-            return error_response("Forbidden", actix_web::http::StatusCode::FORBIDDEN)
+            return error_response("Forbidden", actix_web::http::StatusCode::FORBIDDEN);
         }
         Ok(_) => {}
         Err(MembershipRepositoryError::NotFound) => {
             return error_response(
                 "Membership not found",
                 actix_web::http::StatusCode::NOT_FOUND,
-            )
+            );
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
     match repo.delete(id).await {
         Ok(()) => HttpResponse::NoContent().finish(),
-        Err(MembershipRepositoryError::NotFound) => {
-            error_response("Membership not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(MembershipRepositoryError::NotFound) => error_response(
+            "Membership not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -418,17 +404,18 @@ async fn create_submission(
     request: web::Json<CreateSubmission>,
 ) -> impl Responder {
     let mut request_inner = request.into_inner();
-    // Force the submission to be owned by the authenticated user.
     request_inner.member = user.sub;
 
-    // Verify the target contribution belongs to a community the user is in.
-    let contribution = match contribution_repo.get_by_id(request_inner.contribution).await {
+    let contribution = match contribution_repo
+        .get_by_id(request_inner.contribution)
+        .await
+    {
         Ok(c) => c,
         Err(ContributionRepositoryError::NotFound) => {
             return error_response(
                 "Contribution not found",
                 actix_web::http::StatusCode::NOT_FOUND,
-            )
+            );
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
@@ -460,11 +447,10 @@ async fn get_submission(
             return error_response(
                 "Submission not found",
                 actix_web::http::StatusCode::NOT_FOUND,
-            )
+            );
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    // Resolve the contribution to check community membership.
     let contribution = match contribution_repo.get_by_id(submission.contribution).await {
         Ok(c) => c,
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
@@ -475,66 +461,30 @@ async fn get_submission(
     HttpResponse::Ok().json(submission)
 }
 
-/// Lists only submissions belonging to contributions in communities the user is a member of.
+/// Single JOIN query — no fan-out.
 #[get("/submissions")]
 async fn list_submissions(
     Auth(user): Auth<Identity>,
     repo: web::Data<Arc<SqliteSubmissionRepository>>,
-    contribution_repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
 ) -> impl Responder {
-    let memberships = match membership_repo.list_by_member(user.sub).await {
-        Ok(m) => m,
-        Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    };
-    let allowed_communities: std::collections::HashSet<Uuid> =
-        memberships.into_iter().map(|m| m.community).collect();
-
-    let all_contributions = match contribution_repo.list().await {
-        Ok(c) => c,
-        Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    };
-    let allowed_contributions: std::collections::HashSet<Uuid> = all_contributions
-        .into_iter()
-        .filter(|c| allowed_communities.contains(&c.community))
-        .map(|c| c.id)
-        .collect();
-
-    match repo.list().await {
-        Ok(submissions) => {
-            let visible: Vec<_> = submissions
-                .into_iter()
-                .filter(|s| allowed_contributions.contains(&s.contribution))
-                .collect();
-            HttpResponse::Ok().json(visible)
-        }
+    match repo.list_scoped_by_member(user.sub).await {
+        Ok(submissions) => HttpResponse::Ok().json(submissions),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 
+/// Single JOIN query — no fan-out.
 #[get("/contributions/{contribution_id}/submissions")]
 async fn list_submissions_by_contribution(
     Auth(user): Auth<Identity>,
     repo: web::Data<Arc<SqliteSubmissionRepository>>,
-    contribution_repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let contribution_id = path.into_inner();
-    let contribution = match contribution_repo.get_by_id(contribution_id).await {
-        Ok(c) => c,
-        Err(ContributionRepositoryError::NotFound) => {
-            return error_response(
-                "Contribution not found",
-                actix_web::http::StatusCode::NOT_FOUND,
-            )
-        }
-        Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    };
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, contribution.community).await {
-        return resp;
-    }
-    match repo.list_by_contribution(contribution_id).await {
+    match repo
+        .list_by_contribution_scoped(contribution_id, user.sub)
+        .await
+    {
         Ok(submissions) => HttpResponse::Ok().json(submissions),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
@@ -572,7 +522,7 @@ async fn delete_submission(
             return error_response(
                 "Submission not found",
                 actix_web::http::StatusCode::NOT_FOUND,
-            )
+            );
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
@@ -585,9 +535,10 @@ async fn delete_submission(
     }
     match repo.delete(id).await {
         Ok(()) => HttpResponse::NoContent().finish(),
-        Err(SubmissionRepositoryError::NotFound) => {
-            error_response("Submission not found", actix_web::http::StatusCode::NOT_FOUND)
-        }
+        Err(SubmissionRepositoryError::NotFound) => error_response(
+            "Submission not found",
+            actix_web::http::StatusCode::NOT_FOUND,
+        ),
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
