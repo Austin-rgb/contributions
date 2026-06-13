@@ -1,0 +1,172 @@
+use chrono::{DateTime, Utc};
+use sqlx::FromRow;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, FromRow)]
+pub struct Community {
+    pub id: Uuid,
+    pub name: String,
+    pub created: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CreateCommunity {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct UpdateCommunity {
+    pub name: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CommunityRepositoryError {
+    #[error("community not found")]
+    NotFound,
+
+    #[error(transparent)]
+    Sqlx(#[from] sqlx::Error),
+}
+
+#[async_trait::async_trait]
+pub trait CommunityRepository: Send + Sync {
+    async fn create(&self, request: CreateCommunity)
+    -> Result<Community, CommunityRepositoryError>;
+
+    async fn get_by_id(&self, id: Uuid) -> Result<Community, CommunityRepositoryError>;
+
+    async fn list(&self) -> Result<Vec<Community>, CommunityRepositoryError>;
+
+    async fn update(
+        &self,
+        id: Uuid,
+        request: UpdateCommunity,
+    ) -> Result<Community, CommunityRepositoryError>;
+
+    async fn delete(&self, id: Uuid) -> Result<(), CommunityRepositoryError>;
+}
+
+use sqlx::SqlitePool;
+
+#[derive(Clone)]
+pub struct SqliteCommunityRepository {
+    pool: SqlitePool,
+}
+
+impl SqliteCommunityRepository {
+    pub fn new(pool: SqlitePool) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait::async_trait]
+impl CommunityRepository for SqliteCommunityRepository {
+    async fn create(
+        &self,
+        request: CreateCommunity,
+    ) -> Result<Community, CommunityRepositoryError> {
+        let community = Community {
+            id: Uuid::new_v4(),
+            name: request.name,
+            created: Utc::now(),
+        };
+
+        sqlx::query!(
+            r#"
+            INSERT INTO communities (
+                id,
+                name,
+                created
+            )
+            VALUES (?1, ?2, ?3)
+            "#,
+            community.id,
+            community.name,
+            community.created,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        Ok(community)
+    }
+
+    async fn get_by_id(&self, id: Uuid) -> Result<Community, CommunityRepositoryError> {
+        sqlx::query_as!(
+            Community,
+            r#"
+            SELECT
+                id as "id: Uuid",
+                name,
+                created as "created: DateTime<Utc>"
+            FROM communities
+            WHERE id = ?1
+            "#,
+            id,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(CommunityRepositoryError::NotFound)
+    }
+
+    async fn list(&self) -> Result<Vec<Community>, CommunityRepositoryError> {
+        Ok(sqlx::query_as!(
+            Community,
+            r#"
+                SELECT
+                    id as "id: Uuid",
+                    name,
+                    created as "created: DateTime<Utc>"
+                FROM communities
+                ORDER BY created DESC
+                "#
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    async fn update(
+        &self,
+        id: Uuid,
+        request: UpdateCommunity,
+    ) -> Result<Community, CommunityRepositoryError> {
+        let community = self.get_by_id(id).await?;
+
+        let name = request.name.unwrap_or(community.name);
+
+        let result = sqlx::query!(
+            r#"
+            UPDATE communities
+            SET name = ?1
+            WHERE id = ?2
+            "#,
+            name,
+            id,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(CommunityRepositoryError::NotFound);
+        }
+
+        self.get_by_id(id).await
+    }
+
+    async fn delete(&self, id: Uuid) -> Result<(), CommunityRepositoryError> {
+        let result = sqlx::query!(
+            r#"
+            DELETE FROM communities
+            WHERE id = ?1
+            "#,
+            id,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        if result.rows_affected() == 0 {
+            return Err(CommunityRepositoryError::NotFound);
+        }
+
+        Ok(())
+    }
+}
