@@ -293,7 +293,7 @@ async fn delete_contribution(
 
 #[post("/memberships")]
 async fn create_membership(
-    Auth(user): Auth<Identity>,
+    Auth(_user): Auth<Identity>,
     repo: web::Data<Arc<SqliteMembershipRepository>>,
     request: web::Json<CreateMembership>,
 ) -> impl Responder {
