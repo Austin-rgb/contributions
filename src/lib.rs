@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use actix_web::web::ServiceConfig;
 pub use handlers::configure_routes;
-use sqlx::{Pool, Sqlite, SqlitePool};
+use sqlx::{Pool, Sqlite};
 
 use crate::{
     community::{CommunityRepository, SqliteCommunityRepository},
