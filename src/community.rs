@@ -1,3 +1,4 @@
+use crate::membership::Membership;
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -30,8 +31,11 @@ pub enum CommunityRepositoryError {
 
 #[async_trait::async_trait]
 pub trait CommunityRepository: Send + Sync {
-    async fn create(&self, request: CreateCommunity)
-    -> Result<Community, CommunityRepositoryError>;
+    async fn create(
+        &self,
+        request: CreateCommunity,
+        owner_id: Uuid,
+    ) -> Result<Community, CommunityRepositoryError>;
 
     async fn get_by_id(&self, id: Uuid) -> Result<Community, CommunityRepositoryError>;
 
@@ -67,10 +71,14 @@ impl SqliteCommunityRepository {
 
 #[async_trait::async_trait]
 impl CommunityRepository for SqliteCommunityRepository {
+    // In SqliteCommunityRepository
     async fn create(
         &self,
         request: CreateCommunity,
+        owner_id: Uuid,
     ) -> Result<Community, CommunityRepositoryError> {
+        let mut tx = self.pool.begin().await?;
+
         let community = Community {
             id: Uuid::new_v4(),
             name: request.name,
@@ -90,9 +98,35 @@ impl CommunityRepository for SqliteCommunityRepository {
             community.name,
             community.created,
         )
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
 
+        let membership = Membership {
+            id: Uuid::new_v4(),
+            community: community.id,
+            member: owner_id,
+            created: Utc::now(),
+        };
+
+        sqlx::query!(
+            r#"
+            INSERT INTO memberships (
+                id,
+                community,
+                member,
+                created
+            )
+            VALUES (?1, ?2, ?3, ?4)
+            "#,
+            membership.id,
+            membership.community,
+            membership.member,
+            membership.created,
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
         Ok(community)
     }
 

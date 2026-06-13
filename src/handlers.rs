@@ -60,20 +60,12 @@ async fn assert_member_of(
 async fn create_community(
     Auth(user): Auth<Identity>,
     repo: web::Data<Arc<SqliteCommunityRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
     request: web::Json<CreateCommunity>,
 ) -> impl Responder {
     let cmd = request.into_inner();
-    match repo.create(cmd).await {
-        Ok(community) => {
-            let _ = membership_repo
-                .create(CreateMembership {
-                    community: community.id,
-                    member: user.sub,
-                })
-                .await;
-            HttpResponse::Created().json(community)
-        }
+    match repo.create(cmd, user.sub).await {
+        Ok(community) => HttpResponse::Created().json(community),
+
         Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
