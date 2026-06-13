@@ -11,3 +11,6 @@ serde = { version = "1", features = ["derive"] }
 async-trait = "0.1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+actixutils = { path = "../actixutils" }
+actix-web = "4.13.0"
+serde_json = "1.0.150"

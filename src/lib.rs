@@ -1,55 +1,45 @@
 //! Library root for SQLite repository layer
 
 pub mod community;
-pub mod membership;
 pub mod contribution;
+mod handlers;
+pub mod membership;
 pub mod submission;
+use std::sync::Arc;
 
-use sqlx::SqlitePool;
+use actix_web::web::ServiceConfig;
+pub use handlers::configure_routes;
+use sqlx::{Pool, Sqlite, SqlitePool};
 
-/// Shared database layer for all repositories.
-///
-/// This is the primary entry point for application code.
-#[derive(Clone)]
-pub struct Repositories {
-    pub communities: community::SqliteCommunityRepository,
-    pub memberships: membership::SqliteMembershipRepository,
-    pub contributions: contribution::SqliteContributionRepository,
-    pub submissions: submission::SqliteSubmissionRepository,
+use crate::{
+    community::{CommunityRepository, SqliteCommunityRepository},
+    contribution::{ContributionRepository, SqliteContributionRepository},
+    membership::{MembershipRepository, SqliteMembershipRepository},
+    submission::{SqliteSubmissionRepository, SubmissionRepository},
+};
+
+pub struct Module {
+    communities: Arc<dyn CommunityRepository>,
+    membership: Arc<dyn MembershipRepository>,
+    contributions: Arc<dyn ContributionRepository>,
+    submissions: Arc<dyn SubmissionRepository>,
 }
 
-impl Repositories {
-    /// Initialize all repositories from a shared SQLite pool.
-    pub fn new(pool: SqlitePool) -> Self {
+impl Module {
+    pub fn config(&self, cfg: &mut ServiceConfig) {
+        cfg.app_data(self.communities.clone())
+            .app_data(self.membership.clone())
+            .app_data(self.contributions.clone())
+            .app_data(self.submissions.clone())
+            .configure(configure_routes);
+    }
+
+    pub fn new(pool: Pool<Sqlite>) -> Self {
         Self {
-            communities: community::SqliteCommunityRepository::new(pool.clone()),
-            memberships: membership::SqliteMembershipRepository::new(pool.clone()),
-            contributions: contribution::SqliteContributionRepository::new(pool.clone()),
-            submissions: submission::SqliteSubmissionRepository::new(pool),
+            communities: Arc::new(SqliteCommunityRepository::new(pool.clone())),
+            membership: Arc::new(SqliteMembershipRepository::new(pool.clone())),
+            contributions: Arc::new(SqliteContributionRepository::new(pool.clone())),
+            submissions: Arc::new(SqliteSubmissionRepository::new(pool)),
         }
     }
-
-    /// Convenience accessor for raw pool (if needed for migrations, etc.)
-    pub fn pool(&self) -> &SqlitePool {
-        &self.submissions.pool
-    }
-}
-
-/// Re-export commonly used domain types for convenience.
-pub mod prelude {
-    pub use crate::community::{
-        Community, CreateCommunity, UpdateCommunity, CommunityRepository,
-    };
-
-    pub use crate::membership::{
-        Membership, CreateMembership, UpdateMembership, MembershipRepository,
-    };
-
-    pub use crate::contribution::{
-        Contribution, CreateContribution, UpdateContribution, ContributionRepository,
-    };
-
-    pub use crate::submission::{
-        Submission, CreateSubmission, SubmissionRepository,
-    };
 }

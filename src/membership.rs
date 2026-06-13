@@ -49,6 +49,11 @@ pub trait MembershipRepository: Send + Sync {
     ) -> Result<Membership, MembershipRepositoryError>;
 
     async fn delete(&self, id: Uuid) -> Result<(), MembershipRepositoryError>;
+
+    async fn list_by_member(
+        &self,
+        member: Uuid,
+    ) -> Result<Vec<Membership>, MembershipRepositoryError>;
 }
 
 use sqlx::SqlitePool;
@@ -182,5 +187,27 @@ impl MembershipRepository for SqliteMembershipRepository {
         }
 
         Ok(())
+    }
+
+    async fn list_by_member(
+        &self,
+        member: Uuid,
+    ) -> Result<Vec<Membership>, MembershipRepositoryError> {
+        Ok(sqlx::query_as!(
+            Membership,
+            r#"
+                SELECT
+                    id as "id: Uuid",
+                    community as "community: Uuid",
+                    member as "member: Uuid",
+                    created as "created: DateTime<Utc>"
+                FROM memberships
+                WHERE member = ?1
+                ORDER BY created DESC
+                "#,
+            member,
+        )
+        .fetch_all(&self.pool)
+        .await?)
     }
 }
