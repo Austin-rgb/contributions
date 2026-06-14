@@ -5,30 +5,26 @@ pub mod contribution;
 mod handlers;
 pub mod membership;
 pub mod submission;
-use std::sync::Arc;
-
-use actix_web::web::ServiceConfig;
-pub use handlers::configure_routes;
-use sqlx::{Pool, Sqlite};
-
 use crate::{
-    community::{CommunityRepository, SqliteCommunityRepository},
     contribution::{ContributionRepository, SqliteContributionRepository},
-    membership::{MembershipRepository, SqliteMembershipRepository},
     submission::{SqliteSubmissionRepository, SubmissionRepository},
 };
+use actix_web::web;
+use actix_web::web::ServiceConfig;
+use groups::Module as GroupsModule;
+pub use handlers::configure_routes;
+use sqlx::{Pool, Sqlite};
+use std::sync::Arc;
 
 pub struct Module {
-    communities: Arc<dyn CommunityRepository>,
-    membership: Arc<dyn MembershipRepository>,
+    groups: GroupsModule,
     contributions: Arc<dyn ContributionRepository>,
     submissions: Arc<dyn SubmissionRepository>,
 }
 
 impl Module {
     pub fn config(&self, cfg: &mut ServiceConfig) {
-        cfg.app_data(self.communities.clone())
-            .app_data(self.membership.clone())
+        cfg.service(web::scope("/groups").configure(|cfg| self.groups.config(cfg)))
             .app_data(self.contributions.clone())
             .app_data(self.submissions.clone())
             .configure(configure_routes);
@@ -36,8 +32,7 @@ impl Module {
 
     pub fn new(pool: Pool<Sqlite>) -> Self {
         Self {
-            communities: Arc::new(SqliteCommunityRepository::new(pool.clone())),
-            membership: Arc::new(SqliteMembershipRepository::new(pool.clone())),
+            groups: GroupsModule::new(pool.clone()),
             contributions: Arc::new(SqliteContributionRepository::new(pool.clone())),
             submissions: Arc::new(SqliteSubmissionRepository::new(pool)),
         }

@@ -494,6 +494,7 @@ dependencies = [
  "actixutils",
  "async-trait",
  "chrono",
+ "groups",
  "serde",
  "serde_json",
  "sqlx",
@@ -969,6 +970,22 @@ dependencies = [
  "rand_core 0.10.1",
  "wasip2",
  "wasip3",
+]
+
+[[package]]
+name = "groups"
+version = "0.1.0"
+dependencies = [
+ "actix-web",
+ "actixutils",
+ "async-trait",
+ "chrono",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

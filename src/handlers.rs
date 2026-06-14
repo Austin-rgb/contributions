@@ -1,24 +1,13 @@
 // handlers.rs
+use crate::contribution::{
+    ContributionRepository, ContributionRepositoryError, CreateContribution, UpdateContribution,
+};
+use crate::submission::{CreateSubmission, SubmissionRepository, SubmissionRepositoryError};
 use actix_web::{HttpResponse, Responder, delete, get, post, put, web};
 use actixutils::{Auth, Identity};
+use groups::membership::MembershipRepository;
 use std::sync::Arc;
 use uuid::Uuid;
-
-use crate::community::{
-    CommunityRepository, CommunityRepositoryError, CreateCommunity, SqliteCommunityRepository,
-    UpdateCommunity,
-};
-use crate::contribution::{
-    ContributionRepository, ContributionRepositoryError, CreateContribution,
-    SqliteContributionRepository, UpdateContribution,
-};
-use crate::membership::{
-    CreateMembership, MembershipRepository, MembershipRepositoryError, SqliteMembershipRepository,
-    UpdateMembership,
-};
-use crate::submission::{
-    CreateSubmission, SqliteSubmissionRepository, SubmissionRepository, SubmissionRepositoryError,
-};
 
 // Helper for error responses
 fn error_response(
@@ -30,134 +19,24 @@ fn error_response(
     }))
 }
 
-/// Checks membership in a single query. Returns Ok(()) or a ready HttpResponse.
-async fn assert_member_of(
-    membership_repo: &SqliteMembershipRepository,
-    user_id: Uuid,
-    community_id: Uuid,
-) -> Result<(), HttpResponse> {
-    match membership_repo.list_by_member(user_id).await {
-        Err(e) => Err(error_response(
-            e,
-            actix_web::http::StatusCode::INTERNAL_SERVER_ERROR,
-        )),
-        Ok(memberships) => {
-            if memberships.iter().any(|m| m.community == community_id) {
-                Ok(())
-            } else {
-                Err(error_response(
-                    "Forbidden",
-                    actix_web::http::StatusCode::FORBIDDEN,
-                ))
-            }
-        }
-    }
-}
-
-// ============ Community Handlers ============
-
-#[post("/communities")]
-async fn create_community(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteCommunityRepository>>,
-    request: web::Json<CreateCommunity>,
-) -> impl Responder {
-    let cmd = request.into_inner();
-    match repo.create(cmd, user.sub).await {
-        Ok(community) => HttpResponse::Created().json(community),
-
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-#[get("/communities/{id}")]
-async fn get_community(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteCommunityRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
-    path: web::Path<Uuid>,
-) -> impl Responder {
-    let id = path.into_inner();
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, id).await {
-        return resp;
-    }
-    match repo.get_by_id(id).await {
-        Ok(community) => HttpResponse::Ok().json(community),
-        Err(CommunityRepositoryError::NotFound) => error_response(
-            "Community not found",
-            actix_web::http::StatusCode::NOT_FOUND,
-        ),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-/// Single JOIN query — no fan-out.
-#[get("/communities")]
-async fn list_communities(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteCommunityRepository>>,
-) -> impl Responder {
-    match repo.list_by_member(user.sub).await {
-        Ok(communities) => HttpResponse::Ok().json(communities),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-#[put("/communities/{id}")]
-async fn update_community(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteCommunityRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
-    path: web::Path<Uuid>,
-    request: web::Json<UpdateCommunity>,
-) -> impl Responder {
-    let id = path.into_inner();
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, id).await {
-        return resp;
-    }
-    match repo.update(id, request.into_inner()).await {
-        Ok(community) => HttpResponse::Ok().json(community),
-        Err(CommunityRepositoryError::NotFound) => error_response(
-            "Community not found",
-            actix_web::http::StatusCode::NOT_FOUND,
-        ),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-#[delete("/communities/{id}")]
-async fn delete_community(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteCommunityRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
-    path: web::Path<Uuid>,
-) -> impl Responder {
-    let id = path.into_inner();
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, id).await {
-        return resp;
-    }
-    match repo.delete(id).await {
-        Ok(()) => HttpResponse::NoContent().finish(),
-        Err(CommunityRepositoryError::NotFound) => error_response(
-            "Community not found",
-            actix_web::http::StatusCode::NOT_FOUND,
-        ),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
 // ============ Contribution Handlers ============
 
 #[post("/contributions")]
 async fn create_contribution(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
+    repo: web::Data<Arc<dyn ContributionRepository>>,
+    membership_repo: web::Data<Arc<dyn MembershipRepository>>,
     request: web::Json<CreateContribution>,
 ) -> impl Responder {
     let request_inner = request.into_inner();
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, request_inner.community).await {
-        return resp;
+    if !match membership_repo
+        .exists(user.sub, request_inner.community)
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().finish(),
+    } {
+        return HttpResponse::Forbidden().finish();
     }
     match repo.create(request_inner).await {
         Ok(contribution) => HttpResponse::Created().json(contribution),
@@ -168,8 +47,8 @@ async fn create_contribution(
 #[get("/contributions/{id}")]
 async fn get_contribution(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
+    repo: web::Data<Arc<dyn ContributionRepository>>,
+    membership_repo: web::Data<Arc<dyn MembershipRepository>>,
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let id = path.into_inner();
@@ -183,8 +62,11 @@ async fn get_contribution(
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, contribution.community).await {
-        return resp;
+    if !match membership_repo.exists(user.sub, id).await {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().finish(),
+    } {
+        return HttpResponse::Forbidden().finish();
     }
     HttpResponse::Ok().json(contribution)
 }
@@ -193,7 +75,7 @@ async fn get_contribution(
 #[get("/contributions")]
 async fn list_contributions(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteContributionRepository>>,
+    repo: web::Data<Arc<dyn ContributionRepository>>,
 ) -> impl Responder {
     match repo.list_by_member(user.sub).await {
         Ok(contributions) => HttpResponse::Ok().json(contributions),
@@ -204,13 +86,16 @@ async fn list_contributions(
 #[get("/communities/{community_id}/contributions")]
 async fn list_contributions_by_community(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
+    repo: web::Data<Arc<dyn ContributionRepository>>,
+    membership_repo: web::Data<Arc<dyn MembershipRepository>>,
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let community_id = path.into_inner();
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, community_id).await {
-        return resp;
+    if !match membership_repo.exists(user.sub, community_id).await {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().finish(),
+    } {
+        return HttpResponse::Forbidden().finish();
     }
     match repo.list_by_community(community_id).await {
         Ok(contributions) => HttpResponse::Ok().json(contributions),
@@ -221,8 +106,8 @@ async fn list_contributions_by_community(
 #[put("/contributions/{id}")]
 async fn update_contribution(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
+    repo: web::Data<Arc<dyn ContributionRepository>>,
+    membership_repo: web::Data<Arc<dyn MembershipRepository>>,
     path: web::Path<Uuid>,
     request: web::Json<UpdateContribution>,
 ) -> impl Responder {
@@ -237,8 +122,11 @@ async fn update_contribution(
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, contribution.community).await {
-        return resp;
+    if !match membership_repo.exists(user.sub, id).await {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().finish(),
+    } {
+        return HttpResponse::Forbidden().finish();
     }
     match repo.update(id, request.into_inner()).await {
         Ok(contribution) => HttpResponse::Ok().json(contribution),
@@ -253,8 +141,8 @@ async fn update_contribution(
 #[delete("/contributions/{id}")]
 async fn delete_contribution(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
+    repo: web::Data<Arc<dyn ContributionRepository>>,
+    membership_repo: web::Data<Arc<dyn MembershipRepository>>,
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let id = path.into_inner();
@@ -268,8 +156,11 @@ async fn delete_contribution(
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, contribution.community).await {
-        return resp;
+    if !match membership_repo.exists(user.sub, id).await {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().finish(),
+    } {
+        return HttpResponse::Forbidden().finish();
     }
     match repo.delete(id).await {
         Ok(()) => HttpResponse::NoContent().finish(),
@@ -281,118 +172,14 @@ async fn delete_contribution(
     }
 }
 
-// ============ Membership Handlers ============
-
-#[post("/memberships")]
-async fn create_membership(
-    Auth(_user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteMembershipRepository>>,
-    request: web::Json<CreateMembership>,
-) -> impl Responder {
-    match repo.create(request.into_inner()).await {
-        Ok(membership) => HttpResponse::Created().json(membership),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-#[get("/memberships/{id}")]
-async fn get_membership(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteMembershipRepository>>,
-    path: web::Path<Uuid>,
-) -> impl Responder {
-    let id = path.into_inner();
-    match repo.get_by_id(id).await {
-        Ok(membership) if membership.member == user.sub => HttpResponse::Ok().json(membership),
-        Ok(_) => error_response("Forbidden", actix_web::http::StatusCode::FORBIDDEN),
-        Err(MembershipRepositoryError::NotFound) => error_response(
-            "Membership not found",
-            actix_web::http::StatusCode::NOT_FOUND,
-        ),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-#[get("/memberships")]
-async fn list_memberships(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteMembershipRepository>>,
-) -> impl Responder {
-    match repo.list_by_member(user.sub).await {
-        Ok(memberships) => HttpResponse::Ok().json(memberships),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-#[put("/memberships/{id}")]
-async fn update_membership(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteMembershipRepository>>,
-    path: web::Path<Uuid>,
-    request: web::Json<UpdateMembership>,
-) -> impl Responder {
-    let id = path.into_inner();
-    match repo.get_by_id(id).await {
-        Ok(membership) if membership.member != user.sub => {
-            return error_response("Forbidden", actix_web::http::StatusCode::FORBIDDEN);
-        }
-        Ok(_) => {}
-        Err(MembershipRepositoryError::NotFound) => {
-            return error_response(
-                "Membership not found",
-                actix_web::http::StatusCode::NOT_FOUND,
-            );
-        }
-        Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-    match repo.update(id, request.into_inner()).await {
-        Ok(membership) => HttpResponse::Ok().json(membership),
-        Err(MembershipRepositoryError::NotFound) => error_response(
-            "Membership not found",
-            actix_web::http::StatusCode::NOT_FOUND,
-        ),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
-#[delete("/memberships/{id}")]
-async fn delete_membership(
-    Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteMembershipRepository>>,
-    path: web::Path<Uuid>,
-) -> impl Responder {
-    let id = path.into_inner();
-    match repo.get_by_id(id).await {
-        Ok(membership) if membership.member != user.sub => {
-            return error_response("Forbidden", actix_web::http::StatusCode::FORBIDDEN);
-        }
-        Ok(_) => {}
-        Err(MembershipRepositoryError::NotFound) => {
-            return error_response(
-                "Membership not found",
-                actix_web::http::StatusCode::NOT_FOUND,
-            );
-        }
-        Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-    match repo.delete(id).await {
-        Ok(()) => HttpResponse::NoContent().finish(),
-        Err(MembershipRepositoryError::NotFound) => error_response(
-            "Membership not found",
-            actix_web::http::StatusCode::NOT_FOUND,
-        ),
-        Err(e) => error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
-    }
-}
-
 // ============ Submission Handlers ============
 
 #[post("/submissions")]
 async fn create_submission(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteSubmissionRepository>>,
-    contribution_repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
+    repo: web::Data<Arc<dyn SubmissionRepository>>,
+    contribution_repo: web::Data<Arc<dyn ContributionRepository>>,
+    membership_repo: web::Data<Arc<dyn MembershipRepository>>,
     request: web::Json<CreateSubmission>,
 ) -> impl Responder {
     let mut request_inner = request.into_inner();
@@ -411,8 +198,14 @@ async fn create_submission(
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, contribution.community).await {
-        return resp;
+    if !match membership_repo
+        .exists(user.sub, contribution.community)
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().finish(),
+    } {
+        return HttpResponse::Forbidden().finish();
     }
 
     match repo.create(request_inner).await {
@@ -427,9 +220,9 @@ async fn create_submission(
 #[get("/submissions/{id}")]
 async fn get_submission(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteSubmissionRepository>>,
-    contribution_repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
+    repo: web::Data<Arc<dyn SubmissionRepository>>,
+    contribution_repo: web::Data<Arc<dyn ContributionRepository>>,
+    membership_repo: web::Data<Arc<dyn MembershipRepository>>,
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let id = path.into_inner();
@@ -447,8 +240,11 @@ async fn get_submission(
         Ok(c) => c,
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, contribution.community).await {
-        return resp;
+    if !match membership_repo.exists(user.sub, id).await {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().finish(),
+    } {
+        return HttpResponse::Forbidden().finish();
     }
     HttpResponse::Ok().json(submission)
 }
@@ -457,7 +253,7 @@ async fn get_submission(
 #[get("/submissions")]
 async fn list_submissions(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteSubmissionRepository>>,
+    repo: web::Data<Arc<dyn SubmissionRepository>>,
 ) -> impl Responder {
     match repo.list_scoped_by_member(user.sub).await {
         Ok(submissions) => HttpResponse::Ok().json(submissions),
@@ -469,7 +265,7 @@ async fn list_submissions(
 #[get("/contributions/{contribution_id}/submissions")]
 async fn list_submissions_by_contribution(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteSubmissionRepository>>,
+    repo: web::Data<Arc<dyn SubmissionRepository>>,
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let contribution_id = path.into_inner();
@@ -486,7 +282,7 @@ async fn list_submissions_by_contribution(
 #[get("/members/{member_id}/submissions")]
 async fn list_submissions_by_member(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteSubmissionRepository>>,
+    repo: web::Data<Arc<dyn SubmissionRepository>>,
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let member_id = path.into_inner();
@@ -502,9 +298,9 @@ async fn list_submissions_by_member(
 #[delete("/submissions/{id}")]
 async fn delete_submission(
     Auth(user): Auth<Identity>,
-    repo: web::Data<Arc<SqliteSubmissionRepository>>,
-    contribution_repo: web::Data<Arc<SqliteContributionRepository>>,
-    membership_repo: web::Data<Arc<SqliteMembershipRepository>>,
+    repo: web::Data<Arc<dyn SubmissionRepository>>,
+    contribution_repo: web::Data<Arc<dyn ContributionRepository>>,
+    membership_repo: web::Data<Arc<dyn MembershipRepository>>,
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let id = path.into_inner();
@@ -522,8 +318,11 @@ async fn delete_submission(
         Ok(c) => c,
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    if let Err(resp) = assert_member_of(&membership_repo, user.sub, contribution.community).await {
-        return resp;
+    if !match membership_repo.exists(user.sub, id).await {
+        Ok(f) => f,
+        Err(e) => return HttpResponse::InternalServerError().finish(),
+    } {
+        return HttpResponse::Forbidden().finish();
     }
     match repo.delete(id).await {
         Ok(()) => HttpResponse::NoContent().finish(),
@@ -538,22 +337,12 @@ async fn delete_submission(
 // ============ Route Configuration ============
 
 pub fn configure_routes(cfg: &mut web::ServiceConfig) {
-    cfg.service(create_community)
-        .service(get_community)
-        .service(list_communities)
-        .service(update_community)
-        .service(delete_community)
-        .service(create_contribution)
+    cfg.service(create_contribution)
         .service(get_contribution)
         .service(list_contributions)
         .service(list_contributions_by_community)
         .service(update_contribution)
         .service(delete_contribution)
-        .service(create_membership)
-        .service(get_membership)
-        .service(list_memberships)
-        .service(update_membership)
-        .service(delete_membership)
         .service(create_submission)
         .service(get_submission)
         .service(list_submissions)
