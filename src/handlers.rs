@@ -34,7 +34,7 @@ async fn create_contribution(
         .await
     {
         Ok(f) => f,
-        Err(e) => return HttpResponse::InternalServerError().finish(),
+        Err(_e) => return HttpResponse::InternalServerError().finish(),
     } {
         return HttpResponse::Forbidden().finish();
     }
@@ -64,7 +64,7 @@ async fn get_contribution(
     };
     if !match membership_repo.exists(user.sub, id).await {
         Ok(f) => f,
-        Err(e) => return HttpResponse::InternalServerError().finish(),
+        Err(_e) => return HttpResponse::InternalServerError().finish(),
     } {
         return HttpResponse::Forbidden().finish();
     }
@@ -93,7 +93,7 @@ async fn list_contributions_by_community(
     let community_id = path.into_inner();
     if !match membership_repo.exists(user.sub, community_id).await {
         Ok(f) => f,
-        Err(e) => return HttpResponse::InternalServerError().finish(),
+        Err(_e) => return HttpResponse::InternalServerError().finish(),
     } {
         return HttpResponse::Forbidden().finish();
     }
@@ -112,7 +112,7 @@ async fn update_contribution(
     request: web::Json<UpdateContribution>,
 ) -> impl Responder {
     let id = path.into_inner();
-    let contribution = match repo.get_by_id(id).await {
+    let _contribution = match repo.get_by_id(id).await {
         Ok(c) => c,
         Err(ContributionRepositoryError::NotFound) => {
             return error_response(
@@ -124,7 +124,7 @@ async fn update_contribution(
     };
     if !match membership_repo.exists(user.sub, id).await {
         Ok(f) => f,
-        Err(e) => return HttpResponse::InternalServerError().finish(),
+        Err(_e) => return HttpResponse::InternalServerError().finish(),
     } {
         return HttpResponse::Forbidden().finish();
     }
@@ -146,7 +146,7 @@ async fn delete_contribution(
     path: web::Path<Uuid>,
 ) -> impl Responder {
     let id = path.into_inner();
-    let contribution = match repo.get_by_id(id).await {
+    let _contribution = match repo.get_by_id(id).await {
         Ok(c) => c,
         Err(ContributionRepositoryError::NotFound) => {
             return error_response(
@@ -158,7 +158,7 @@ async fn delete_contribution(
     };
     if !match membership_repo.exists(user.sub, id).await {
         Ok(f) => f,
-        Err(e) => return HttpResponse::InternalServerError().finish(),
+        Err(_e) => return HttpResponse::InternalServerError().finish(),
     } {
         return HttpResponse::Forbidden().finish();
     }
@@ -203,7 +203,7 @@ async fn create_submission(
         .await
     {
         Ok(f) => f,
-        Err(e) => return HttpResponse::InternalServerError().finish(),
+        Err(_e) => return HttpResponse::InternalServerError().finish(),
     } {
         return HttpResponse::Forbidden().finish();
     }
@@ -236,13 +236,13 @@ async fn get_submission(
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    let contribution = match contribution_repo.get_by_id(submission.contribution).await {
+    let _contribution = match contribution_repo.get_by_id(submission.contribution).await {
         Ok(c) => c,
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
     if !match membership_repo.exists(user.sub, id).await {
         Ok(f) => f,
-        Err(e) => return HttpResponse::InternalServerError().finish(),
+        Err(_e) => return HttpResponse::InternalServerError().finish(),
     } {
         return HttpResponse::Forbidden().finish();
     }
@@ -314,13 +314,13 @@ async fn delete_submission(
         }
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
-    let contribution = match contribution_repo.get_by_id(submission.contribution).await {
+    let _contribution = match contribution_repo.get_by_id(submission.contribution).await {
         Ok(c) => c,
         Err(e) => return error_response(e, actix_web::http::StatusCode::INTERNAL_SERVER_ERROR),
     };
     if !match membership_repo.exists(user.sub, id).await {
         Ok(f) => f,
-        Err(e) => return HttpResponse::InternalServerError().finish(),
+        Err(_e) => return HttpResponse::InternalServerError().finish(),
     } {
         return HttpResponse::Forbidden().finish();
     }
